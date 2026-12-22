@@ -239,3 +239,35 @@ MiniCPM5 2B (`RASMUS/MiniCPM5-2B-ONNX`) and MiniCPM5 2B Heretic (`j4ys0n/MiniCPM
 Transformers.js is pinned to 4.3.2. The catalog includes `onnx-community/LFM3-1.7B-ONNX` for text and `onnx-community/LFM3-VL-2B-ONNX` for image questions; both are experimental and appear under Liquid in browserlab. See [configuration and validation](docs/lfm3.md).
 
 The SDK declares Node.js >=20.9.0 for installation, matching the upgraded runtime dependencies. Inference APIs still target the browser.
+
+### Experimental local LG decisions
+
+Use a trusted, immutable same-origin directory produced by dmft browser export. Keep model files out of the npm package. Copy the matching ONNX Runtime Web 1.31.1 asyncify .mjs and .wasm assets to the indicated runtime path. Bundle the worker entry as an ES module. The CI decision-demo artifact includes the SDK, worker and runtime assets.
+
+```ts
+const ai = new BrowserAI();
+await ai.load("lg-decision-4b", {
+  decision: {
+    baseUrl: "/models/lg/v1/",
+    wasmBaseUrl: "/runtime/",
+    worker: () => new Worker("/worker.js", { type: "module" }),
+  },
+});
+const answers = await ai.decide({
+  state: { color: "green" },
+  questions: {
+    green: { type: "noul", instructions: "Is the color green?" },
+    color: { type: "choice", criteria: { red: "Red", green: "Green" } },
+    intensity: { type: "score", criteria: ["Low", "Medium", "High"] },
+  },
+});
+await ai.unload("lg-decision-4b");
+```
+
+Pass raw JSON text to preserve large integers and integral decimal spellings. Use non-integer field names and choice keys to preserve insertion order. Each question uses a separate branch, up to the package context limit. The SDK computes normalized candidate probabilities locally. Noul uses nine rating bins. Score returns the expected zero-based level. Outputs are uncalibrated. Pass an AbortSignal to decide or decideBatch to stop between branches. Cache Storage holds verified model chunks unless cache is false. Use one versioned URL per immutable profile. Deleting the decision model's artifacts clears the SDK decision cache across all profiles, leaving other stores intact. Host the app and WASM assets locally for offline use. WebGPU and shader-f16 are required. Test real devices before deployment. The SDK does not send inputs to an inference service.
+
+For measurements, use the model-free decision-demo CI bundle and run the following in a test workspace with Node 22+, Playwright and Chrome installed. Only the model package and demo assets should be in the served directories. Use the requests.jsonl produced by dmft. Smoke mode checks model cache replay with weight requests blocked. Use panel mode for all cases and a distinct output path.
+
+```sh
+node scripts/benchmark-decision.mjs decision-demo model requests.jsonl results.jsonl smoke
+```
