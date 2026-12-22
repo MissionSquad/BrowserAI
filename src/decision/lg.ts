@@ -1,3 +1,4 @@
+import {parse} from "lossless-json";
 import type { Tokenizer } from "@huggingface/tokenizers";
 
 export type DecisionQuestion = {instructions?: unknown} & (
@@ -18,12 +19,12 @@ export type Branch = {key:string;question:DecisionQuestion;options:string[];symb
 class IntegralFloat { constructor(publicValue:number){this.value=publicValue;} readonly value:number; }
 
 export function parseDecisionJSON(text:string):DecisionRequest{
-  return JSON.parse(text,(_key:string,value:unknown,ctx?:{source:string})=>{
-    if(typeof value!=="number")return value;
-    if(!ctx?.source)throw new Error("Lossless numbers require a browser with JSON.parse source support");
-    if(!/[.eE]/.test(ctx.source))return Number.isSafeInteger(value)?value:BigInt(ctx.source);
+  return parse(text,undefined,{parseNumber:(raw:string)=>{
+    const value=Number(raw);
+    if(!Number.isFinite(value))throw new TypeError("Nonfinite number");
+    if(!/[.eE]/.test(raw))return Number.isSafeInteger(value)?value:BigInt(raw);
     return Number.isInteger(value)?new IntegralFloat(value):value;
-  });
+  }}) as DecisionRequest;
 }
 
 function compare(a:string,b:string){
