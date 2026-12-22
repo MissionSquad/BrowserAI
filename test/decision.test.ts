@@ -1,0 +1,32 @@
+import {describe,it,expect} from 'vitest';
+import {canonical,score,parseDecisionJSON,branches} from '../src/decision/lg.js';
+import {BrowserAI} from '../src/client.js';
+import {modelSlots,getModelPreset} from '../src/models.js';
+
+describe('LG decisions',()=>{
+ it('keeps ordered decisions separate from text generation',async()=>{
+  expect(modelSlots(getModelPreset('lg-decision-4b'))).toEqual(['decision']);
+  const ai=new BrowserAI();
+  expect(ai.decisionModel()).toBeUndefined();
+  await expect(ai.decide('{}')).rejects.toThrow('Load a decision');
+ });
+ it('retains timestamp precision and floating point spelling',()=>{
+  expect(canonical(parseDecisionJSON('{"z":13.0,"a":1784628233000000000,"b":0.00001}'))).toBe('{"a":1784628233000000000,"b":1e-05,"z":13.0}');
+  expect(()=>canonical(NaN)).toThrow();
+ });
+ it('scores nine truth bins and orders ties',()=>{
+  const b={question:{type:'noul' as const},options:['false','true'],symbols:[...'123456789']};
+  expect(score(b,Array(9).fill(0))).toMatchObject({noul:expect.closeTo(.5,6)});
+  expect(score(b,[100,...Array(8).fill(0)])).toMatchObject({noul:.01});
+  expect(()=>score(b,[NaN])).toThrow();
+  expect(score({question:{type:'choice',criteria:{z:'',a:''}},options:['z','a'],symbols:['A','B']},[1,1])).toMatchObject({choice:'z',confidence:.5});
+  expect(score({question:{type:'score',criteria:['low','high']},options:['0','1'],symbols:['0','1']},[0,0])).toMatchObject({score:.5,legend:{'0':'low','1':'high'}});
+ });
+ it('rejects missing candidates and overflow before inference',()=>{
+  const req={state:'x',questions:{q:{type:'noul' as const}}};
+  const recipe={system:'',template:'__SYSTEM____USER__',extended:[],tokens:{}};
+  const tok={encode:()=>({ids:[1,2]})} as unknown as Parameters<typeof branches>[2];
+  expect(()=>branches(req,recipe,tok,1)).toThrow('context');
+  expect(()=>branches(req,recipe,tok,10)).toThrow('candidate');
+ });
+});

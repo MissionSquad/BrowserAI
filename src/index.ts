@@ -203,3 +203,6 @@ export {
 export type { PipelineTask } from "./voice/helpers.js";
 export { VoicePipeline } from "./voice/voice-pipeline.js";
 export type { TurnDiscardReason, VoicePipelineEvents, VoicePipelineOptions, VoicePipelineStage } from "./voice/voice-pipeline.js";
+
+export type {DecisionQuestion,DecisionRequest,DecisionAnswer,DecisionResult} from "./decision/lg.js";
+export type {DecisionOptions} from "./decision/runtime.js";

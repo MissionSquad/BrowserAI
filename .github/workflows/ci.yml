@@ -38,3 +38,13 @@ jobs:
 
       - name: Type-check examples against the SDK source
         run: npx tsc -p examples/tsconfig.json
+
+      - name: Bundle private-model browser harness
+        if: matrix.node-version == 22
+        run: npm run bundle:decisions
+      - uses: actions/upload-artifact@v4
+        if: matrix.node-version == 22
+        with:
+          name: decision-demo
+          path: decision-demo
+          retention-days: 7

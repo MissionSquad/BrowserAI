@@ -1,7 +1,7 @@
 {
   "name": "@missionsquad/browserai",
-  "version": "0.3.0",
-  "description": "Run small open AI models entirely in the browser with WebGPU: model catalog, capability slots, WebLLM + Transformers.js + Kokoro inference, streaming, schema-constrained JSON, metrics, cache management, and a press-to-talk voice pipeline — as an embeddable, UI-free SDK.",
+  "version": "0.4.0",
+  "description": "Run small open AI models entirely in the browser with WebGPU: model catalog, capability slots, WebLLM + Transformers.js + Kokoro inference, streaming, schema-constrained JSON, metrics, cache management, and a press-to-talk voice pipeline \u2014 as an embeddable, UI-free SDK.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,7 +13,8 @@
     "./worker": {
       "types": "./dist/webllm.worker.d.ts",
       "default": "./dist/webllm.worker.js"
-    }
+    },
+    "./decision-worker": "./dist/decision/worker.js"
   },
   "files": [
     "dist",
@@ -22,7 +23,8 @@
     "README.md"
   ],
   "sideEffects": [
-    "./dist/webllm.worker.js"
+    "./dist/webllm.worker.js",
+    "./dist/decision/worker.js"
   ],
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
@@ -31,7 +33,8 @@
     "test": "vitest run",
     "prepublishOnly": "npm run build && npm test",
     "typecheck:examples": "tsc -p examples/tsconfig.json",
-    "validate": "npm run build && npm test && npm run typecheck:examples"
+    "validate": "npm run build && npm test && npm run typecheck:examples",
+    "bundle:decisions": "node scripts/decision-bundle.mjs"
   },
   "engines": {
     "node": ">=20.9.0"
@@ -53,12 +56,14 @@
   "author": "Mission Squad",
   "license": "ISC",
   "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
     "@huggingface/transformers": "4.3.2",
     "@mlc-ai/web-llm": "0.2.84",
     "onnxruntime-tdt": "npm:onnxruntime-web@1.31.1"
   },
   "devDependencies": {
     "@types/node": "24.10.4",
+    "esbuild": "0.28.2",
     "typescript": "6.0.3",
     "vitest": "4.1.9"
   }
