@@ -1,7 +1,7 @@
 import { DECISION_CACHE, parts, readParts, writeParts } from "./cache.js";
 /// <reference path="../tdt/runtime-types.d.ts" />
 import * as ort from "onnxruntime-tdt/webgpu";
-import {commonPrefix, expandInt8, type Stage} from "./optimization.js";
+import { commonPrefix, expandInt8, type Stage } from "./optimization.js";
 import { Tokenizer } from "@huggingface/tokenizers";
 import {
   branches,
@@ -16,7 +16,7 @@ type FileSpec = { bytes: number; sha256: string };
 type Input = { name: string; dtype: string; dims: (string | number)[] };
 type Manifest = {
   stages?: Stage[];
-  optimized?: Partial<Record<'prefix'|'expand8',Stage[]>>;
+  optimized?: Partial<Record<"prefix" | "expand8", Stage[]>>;
   version: number;
   recipe: string;
   build: { limit: number };
@@ -44,7 +44,7 @@ export interface DecisionHandle {
   dispose(): Promise<void>;
 }
 
-function tensor(input: Input, ids: number[], past=0) {
+function tensor(input: Input, ids: number[], past = 0) {
   const dims = input.dims.map((d) => {
     if (typeof d === "number") return d;
     switch (d) {
@@ -54,7 +54,8 @@ function tensor(input: Input, ids: number[], past=0) {
         return 0;
       case "kv_cache_dim":
         return 256;
-      case "total_sequence_length":return past+ids.length;
+      case "total_sequence_length":
+        return past + ids.length;
       case "sequence_length":
         return ids.length;
       default:
@@ -67,7 +68,7 @@ function tensor(input: Input, ids: number[], past=0) {
       ? ids[i]
       : input.name === "attention_mask"
         ? 1
-        : past+i % ids.length;
+        : past + (i % ids.length);
   switch (input.dtype) {
     case "int64":
       return new ort.Tensor(
@@ -151,12 +152,20 @@ export async function loadDecision(
   const m: Manifest = decode(await read("manifest.json"));
   if (m.version !== 1 || m.recipe !== "lg" || m.output !== "lg_logits")
     throw new Error("Unsupported decision graph");
-  const variant=options.expandInt8?'expand8':options.sharedPrefix?'prefix':null;
-  const stages:Stage[]=variant?m.optimized?.[variant]??[]:m.stages??[{graph:'model.onnx',shards:m.shards}];
-  if(!stages.length)throw new Error('Missing optimized variant. Run dmft browser optimize first.');
+  const variant = options.expandInt8
+    ? "expand8"
+    : options.sharedPrefix
+      ? "prefix"
+      : null;
+  const stages: Stage[] = variant
+    ? (m.optimized?.[variant] ?? [])
+    : (m.stages ?? [{ graph: "model.onnx", shards: m.shards }]);
+  if (!stages.length)
+    throw new Error(
+      "Missing optimized variant. Run dmft browser optimize first.",
+    );
   const files =
-    stages?.reduce((n, s) => n + s.shards.length + 1, 0) ??
-    m.shards.length + 1;
+    stages?.reduce((n, s) => n + s.shards.length + 1, 0) ?? m.shards.length + 1;
   let i = 0;
   const artifact = async (file: string) => {
     const result = await read(file, m.files[file]);
@@ -173,26 +182,46 @@ export async function loadDecision(
   const release = async () => {
     await Promise.all(sessions.splice(0).map((s) => s.release()));
   };
-  if(options.profile)ort.env.logLevel="verbose";
+  const previousLogLevel = ort.env.logLevel;
+  if (options.profile) ort.env.logLevel = "verbose";
+  const sharedFiles = new Map<string, Uint8Array>();
+  const remaining = new Map<string, number>();
+  for (const stage of stages)
+    for (const path of stage.shards)
+      remaining.set(path, (remaining.get(path) ?? 0) + 1);
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = wasm.href;
   try {
     for (const stage of stages) {
       const externalData = [];
-      for (const path of stage.shards)
-        externalData.push({ path, data: await artifact(path) });
-      const buffers=new Map(externalData.map(f=>[f.path,f.data]));
-      for(const spec of stage.expand??[])externalData.push(expandInt8(spec,buffers));
-      const preferredOutputLocation: Record<string,'gpu-buffer'>={};
-      for(const name of [...Object.keys(stage.states??{}),...(stage.outputs??[])]){
-       if(name!==m.output)preferredOutputLocation[name]='gpu-buffer';
+      for (const path of stage.shards) {
+        const bytes = sharedFiles.get(path);
+        const data = bytes ?? (await artifact(path));
+        if (bytes) progress?.(++i / (files + 4), path);
+        const left = remaining.get(path)! - 1;
+        remaining.set(path, left);
+        if (left > 0) sharedFiles.set(path, data);
+        else sharedFiles.delete(path);
+        externalData.push({ path, data });
+      }
+      const buffers = new Map(externalData.map((f) => [f.path, f.data]));
+      for (const spec of stage.expand ?? [])
+        externalData.push(expandInt8(spec, buffers));
+      const preferredOutputLocation: Record<string, "gpu-buffer"> = {};
+      for (const name of [
+        ...Object.keys(stage.states ?? {}),
+        ...(stage.outputs ?? []),
+      ]) {
+        if (name !== m.output) preferredOutputLocation[name] = "gpu-buffer";
       }
       sessions.push(
         await ort.InferenceSession.create(await artifact(stage.graph), {
           executionProviders: ["webgpu"],
           externalData,
           preferredOutputLocation,
-          ...(options.profile?{logSeverityLevel:0,logVerbosityLevel:1}:{}),
+          ...(options.profile
+            ? { logSeverityLevel: 0, logVerbosityLevel: 1 }
+            : {}),
         }),
       );
       signal?.throwIfAborted();
@@ -200,6 +229,9 @@ export async function loadDecision(
   } catch (e) {
     await release();
     throw e;
+  } finally {
+    sharedFiles.clear();
+    if (options.profile) ort.env.logLevel = previousLogLevel;
   }
   const rows = new Map(m.candidateIds.map((id, i) => [id, i]));
   let closed = false;
@@ -212,7 +244,7 @@ export async function loadDecision(
     async decide(request, abort) {
       if (closed) throw new Error("Decision model unloaded");
       abort?.throwIfAborted();
-      const begin=performance.now();
+      const begin = performance.now();
       const plan = branches(
         typeof request === "string" ? parseDecisionJSON(request) : request,
         recipe,
@@ -220,54 +252,90 @@ export async function loadDecision(
         m.build.limit,
       );
       const result: DecisionResult = Object.create(null);
-      const prefix=options.sharedPrefix?commonPrefix(plan.map(b=>b.ids)):0;
-      const prepared=performance.now();
-      const cache=new Map<string,ort.Tensor>();
-      const timing:number[]=[];
-      async function run(ids:number[],prefill:boolean){
-        const start=performance.now();
-        const feeds:Record<string,ort.Tensor>=Object.create(null);
-        const owned=new Set<ort.Tensor>();
-        try{
-          for(const x of m.inputs){
-            const saved=cache.get(x.name);
-            if(saved)feeds[x.name]=saved;
-            else{
-              const value=tensor(x,ids,prefill?0:prefix);
-              owned.add(value);feeds[x.name]=value;
+      const prefix = options.sharedPrefix
+        ? commonPrefix(plan.map((b) => b.ids))
+        : 0;
+      const prepared = performance.now();
+      const cache = new Map<string, ort.Tensor>();
+      const timing: number[] = [];
+      async function run(ids: number[], prefill: boolean) {
+        const start = performance.now();
+        const feeds: Record<string, ort.Tensor> = Object.create(null);
+        const owned = new Set<ort.Tensor>();
+        try {
+          for (const x of m.inputs) {
+            const saved = cache.get(x.name);
+            if (saved) feeds[x.name] = saved;
+            else {
+              const value = tensor(x, ids, prefill ? 0 : prefix);
+              owned.add(value);
+              feeds[x.name] = value;
             }
           }
-          for(const [i,session] of sessions.entries()){
+          for (const [i, session] of sessions.entries()) {
             abort?.throwIfAborted();
-            const inputs=Object.fromEntries(session.inputNames.map(k=>[k,feeds[k]]));
-            const stage=stages[i];
-            const outputs=await session.run(inputs,prefill?session.outputNames:stage.outputs??session.outputNames);
-            for(const [name,value] of Object.entries(outputs)){
-              const state=stage.states?.[name];
-              if(state&&prefill)cache.set(state,value);
-              else{owned.add(value);feeds[name]=value;}
+            const inputs = Object.fromEntries(
+              session.inputNames.map((k) => [k, feeds[k]]),
+            );
+            const stage = stages[i];
+            const outputs = await session.run(
+              inputs,
+              prefill
+                ? session.outputNames
+                : (stage.outputs ?? session.outputNames),
+            );
+            for (const [name, value] of Object.entries(outputs)) {
+              const state = stage.states?.[name];
+              if (state && prefill) cache.set(state, value);
+              else {
+                owned.add(value);
+                feeds[name] = value;
+              }
             }
           }
           abort?.throwIfAborted();
-          const output=feeds[m.output];
-          if(!output||output.type!=="float32"||output.size!==rows.size)throw new Error("Unexpected decision output shape");
+          const output = feeds[m.output];
+          if (!output || output.type !== "float32" || output.size !== rows.size)
+            throw new Error("Unexpected decision output shape");
           return new Float32Array(output.data as Float32Array);
-        }finally{
-          for(const v of owned)v.dispose();
-          timing.push(performance.now()-start);
+        } finally {
+          for (const v of owned) v.dispose();
+          timing.push(performance.now() - start);
         }
       }
-      try{
-        if(prefix){
-          await run(plan[0].ids.slice(0,prefix),true);
-          if(cache.size!==m.inputs.filter(t=>t.name.startsWith('past')).length)throw Error("Incomplete prefix state");
+      try {
+        if (prefix) {
+          await run(plan[0].ids.slice(0, prefix), true);
+          if (
+            cache.size !==
+            m.inputs.filter((t) => t.name.startsWith("past")).length
+          )
+            throw Error("Incomplete prefix state");
         }
-        for(const b of plan){
-          const values=await run(b.ids.slice(prefix),false);
-          result[b.key]=score(b,b.candidates.map(id=>values[rows.get(id)??-1]));
+        for (const b of plan) {
+          const values = await run(b.ids.slice(prefix), false);
+          result[b.key] = score(
+            b,
+            b.candidates.map((id) => values[rows.get(id) ?? -1]),
+          );
         }
-        if(options.profile)console.info("decision-profile",JSON.stringify({tokens:plan.map(b=>b.ids.length),prefix,tokenizeMs:prepared-begin,forwardMs:timing,stateCount:cache.size,gpuStates:[...cache.values()].filter(v=>v.location==='gpu-buffer').length}));
-      }finally{for(const v of cache.values())v.dispose();}
+        if (options.profile)
+          console.info(
+            "decision-profile",
+            JSON.stringify({
+              tokens: plan.map((b) => b.ids.length),
+              prefix,
+              tokenizeMs: prepared - begin,
+              forwardMs: timing,
+              stateCount: cache.size,
+              gpuStates: [...cache.values()].filter(
+                (v) => v.location === "gpu-buffer",
+              ).length,
+            }),
+          );
+      } finally {
+        for (const v of cache.values()) v.dispose();
+      }
       return result;
     },
     async dispose() {
