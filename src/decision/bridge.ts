@@ -62,7 +62,7 @@ export async function loadWorker(
       {
         baseUrl: new URL(options.baseUrl, location.href).href,
         wasmBaseUrl: new URL(options.wasmBaseUrl, location.href).href,
-        cache: options.cache,
+        cache: options.cache, sharedPrefix:options.sharedPrefix, expandInt8:options.expandInt8, profile:options.profile,
       },
       options.signal,
     );

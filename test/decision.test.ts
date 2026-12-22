@@ -76,3 +76,16 @@ it("chunks the LG embedding into cacheable entries", () => {
   expect(parts("https://example.org/weights.bin", 1271398400)).toHaveLength(38);
   expect(() => parts("x", 2 ** 31)).toThrow();
 });
+
+import { commonPrefix, expandInt8 } from "../src/decision/optimization.js";
+describe("branch reuse",()=>{
+ it("keeps the final token, including duplicate and length-one branches",()=>{
+  expect(commonPrefix([[1,2,3],[1,2,4],[1,3]])).toBe(1);
+  expect(commonPrefix([[1,2],[1,2]])).toBe(1);
+  expect(commonPrefix([[1],[1,2]])).toBe(0);
+  expect(commonPrefix([[1,2]])).toBe(0);
+ });
+ it("rejects a malformed MLAS scale span before memory allocation",()=>{
+  expect(()=>expandInt8({name:'out',packed:{file:'a',offset:0,bytes:32},scales:{file:'a',offset:32,bytes:2}},new Map([['a',new Uint8Array(32)]]))).toThrow('span');
+ });
+});

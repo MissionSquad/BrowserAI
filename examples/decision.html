@@ -14,7 +14,7 @@ const el=id=>document.getElementById(id);
 const ai=new BrowserAI();
 let abort;
 const op=async fn=>{try{abort=new AbortController();const start=performance.now();await fn();el('status').textContent='Done in '+Math.round(performance.now()-start)+' ms';}catch(e){el('status').textContent=String(e);}};
-const load=async(baseUrl,signal)=>{await ai.load('lg-decision-4b',{decision:{baseUrl,wasmBaseUrl:'/',signal,worker:()=>new Worker('./worker.js',{type:'module'})},onProgress:e=>el('status').textContent=Math.round(e.progress*100)+'% '+e.file});};
+const load=async(baseUrl,signal,flags={})=>{await ai.load('lg-decision-4b',{decision:{...flags,baseUrl,wasmBaseUrl:'/',signal,worker:()=>new Worker('./worker.js',{type:'module'})},onProgress:e=>el('status').textContent=Math.round(e.progress*100)+'% '+e.file});};
 el('load').onclick=()=>op(()=>load(el('base').value,abort.signal));
 el('release').onclick=()=>op(()=>ai.unload('lg-decision-4b'));
 el('decide').onclick=()=>op(async()=>{el('result').textContent=JSON.stringify(await ai.decide(el('request').value,abort.signal),null,2);});

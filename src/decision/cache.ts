@@ -40,19 +40,11 @@ export async function decisionCacheStatus() {
     const res = await cache?.match(key);
     if (!res) continue;
     const m = await res.json();
-    if (
-      [
-        ...m.shards,
-        ...(m.stages?.map((s: { graph: string }) => s.graph) ?? ["model.onnx"]),
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "recipe.json",
-      ].every((p) =>
-        parts(new URL(p, key.url).href, m.files[p].bytes).every((url) =>
-          urls.has(url),
-        ),
-      )
-    )
+    const variants=[m.stages??[{graph:"model.onnx"}],...Object.values(m.optimized??{})] as {graph:string}[][];
+    if(variants.some(stages=>[
+        ...m.shards,...stages.map(s=>s.graph),
+        "tokenizer.json","tokenizer_config.json","recipe.json",
+      ].every((p)=>parts(new URL(p,key.url).href,m.files[p].bytes).every(url=>urls.has(url)))))
       downloaded = true;
   }
   return {

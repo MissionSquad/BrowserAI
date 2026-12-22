@@ -16,6 +16,8 @@ if (!results)
   throw Error(
     "Expected DEMO_DIR PACKAGE_DIR INPUT_JSONL OUTPUT_JSONL [smoke|panel]",
   );
+const flags={sharedPrefix:process.env.PREFIX==='1',expandInt8:process.env.EXPAND8==='1',profile:process.env.PROFILE==='1',cache:process.env.NO_CACHE!=='1'};
+const settings=JSON.stringify(flags);
 let blockModel = false;
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const manifest = readFileSync(resolve(model, "manifest.json"));
@@ -59,7 +61,7 @@ try {
   const page = await browser.newPage();
   page.on("pageerror", (e) => console.error(e.message.slice(0, 500)));
   page.on("console", (m) => {
-    if (m.type() === "error" || m.type() === "warning")
+    if (m.type() === "error" || m.type() === "warning" || m.text().includes("decision-profile") || (flags.profile && /ExecutionProvider|placed on|assigned to|VerifyEachNode|CPU kernel/i.test(m.text())))
       console.log(m.text().slice(0, 450));
   });
   page.on("worker", (w) => console.log("worker", w.url()));
@@ -73,7 +75,7 @@ try {
   });
   console.log(browser.browser()?.version(), hardware);
   const start = Date.now();
-  await page.evaluate(() => window.benchmark.load("/model/"));
+  await page.evaluate(flags=>window.benchmark.load("/model/",undefined,flags),flags);
   console.log("load ms", Date.now() - start);
   const lines = readFileSync(requests, "utf8").trim().split("\n");
   const previous = existsSync(results)
@@ -90,7 +92,7 @@ try {
       (r, i) =>
         r.i !== i ||
         r.sha256 !== sha(lines[i]) ||
-        r.packageHash !== packageHash,
+        r.packageHash !== packageHash || r.settings!==settings,
     )
   )
     throw Error("Refusing to mix benchmark runs");
@@ -109,7 +111,7 @@ try {
     }, input);
     appendFileSync(
       results,
-      JSON.stringify({ i, sha256: sha(input), source, packageHash, ...data }) +
+      JSON.stringify({ i, sha256: sha(input),settings, source, packageHash, ...data }) +
         "\n",
       { mode: 0o600 },
     );
@@ -137,7 +139,7 @@ try {
     if (!cache.downloaded) throw Error("Incomplete model cache");
     blockModel = true;
     const warm = Date.now();
-    await page.evaluate(() => window.benchmark.load("/model/"));
+    await page.evaluate(flags=>window.benchmark.load("/model/",undefined,flags),flags);
     console.log("warm load ms", Date.now() - warm);
     const second = await page.evaluate(
       (x) => window.benchmark.ai.decide(x),
