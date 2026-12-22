@@ -30,3 +30,9 @@ describe('LG decisions',()=>{
   expect(()=>branches(req,recipe,tok,10)).toThrow('candidate');
  });
 });
+
+import {parts} from '../src/decision/cache.js';
+it('chunks the LG embedding into cacheable entries',()=>{
+ expect(parts('https://example.org/weights.bin',1271398400)).toHaveLength(38);
+ expect(()=>parts('x',2**31)).toThrow();
+});

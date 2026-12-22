@@ -1,4 +1,4 @@
-import {DECISION_CACHE} from './cache.js';
+import {DECISION_CACHE,parts,readParts,writeParts} from './cache.js';
 /// <reference path="../tdt/runtime-types.d.ts" />
 import * as ort from "onnxruntime-tdt/webgpu";
 import {Tokenizer} from "@huggingface/tokenizers";
@@ -6,7 +6,7 @@ import {branches,parseDecisionJSON,score,type Recipe,type DecisionRequest,type D
 
 type FileSpec={bytes:number;sha256:string};
 type Input={name:string;dtype:string;dims:(string|number)[]};
-type Manifest={version:number;recipe:string;build:{limit:number};files:Record<string,FileSpec>;inputs:Input[];shards:string[];candidateIds:number[];output:string};
+type Manifest={stages?:{graph:string;shards:string[]}[];version:number;recipe:string;build:{limit:number};files:Record<string,FileSpec>;inputs:Input[];shards:string[];candidateIds:number[];output:string};
 export type DecisionOptions={baseUrl:string;wasmBaseUrl:string;cache?:boolean;signal?:AbortSignal;progress?:(value:number,file:string)=>void};
 export interface DecisionHandle{
   decide(request:DecisionRequest|string,signal?:AbortSignal):Promise<DecisionResult>;
@@ -40,45 +40,62 @@ export async function loadDecision(options:DecisionOptions):Promise<DecisionHand
   const base=new URL(options.baseUrl.replace(/\/?$/,'/'),location.href);
   const wasm=new URL(options.wasmBaseUrl.replace(/\/?$/,'/'),location.href);
   if(base.origin!==location.origin||wasm.origin!==location.origin)throw new Error('Host the model and runtime on the same origin');
-  const cache=options.cache!==false&&typeof caches!=='undefined'?await caches.open(DECISION_CACHE):undefined;
+  let cache:Cache|undefined;
+  try{ if(options.cache!==false&&typeof caches!=='undefined')cache=await caches.open(DECISION_CACHE); }
+  catch{ progress?.(0,'cache unavailable'); }
   const read=async(file:string,spec?:FileSpec)=>{
     signal?.throwIfAborted();
-    if(!/^[a-zA-Z0-9_-][\w.\-]*$/.test(file))throw new Error('Invalid artifact name');
+    if(!/^[a-zA-Z0-9_-][\w.-]*$/.test(file))throw new Error('Invalid artifact name');
+    if(!spec&&file!=='manifest.json')throw new Error('Missing integrity metadata');
     const url=new URL(file,base).href;
-    const hit=await cache?.match(url);
-    const response=hit??await fetch(url,{signal,redirect:'error'});
-    if(!response.ok)throw new Error('Decision artifact unavailable: '+file);
-    const data=await response.arrayBuffer();
+    const cached=cache?(spec?await readParts(cache,url,spec.bytes):await (await cache.match(url))?.arrayBuffer()):undefined;
+    let data=cached;
+    if(!data){
+      const response=await fetch(url,{signal,redirect:'error'});
+      if(!response.ok)throw new Error('Decision artifact unavailable: '+file);
+      data=await response.arrayBuffer();
+    }
     if(spec){
       const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),v=>v.toString(16).padStart(2,'0')).join('');
       if(data.byteLength!==spec.bytes||h!==spec.sha256){
-        await cache?.delete(url);
+        if(cache)for(const name of parts(url,spec.bytes))await cache.delete(name);
         throw new Error('Integrity error: '+file);
       }
-    }else if(file!=='manifest.json')throw new Error('Missing integrity metadata');
-    if(!hit&&cache)await cache.put(url,new Response(data));
+    }
+    if(!cached&&cache){
+      try{if(spec)await writeParts(cache,url,data);else await cache.put(url,new Response(data));}
+      catch{cache=undefined;progress?.(0,'cache unavailable');}
+    }
     return new Uint8Array(data);
   };
   const decode=(data:Uint8Array)=>JSON.parse(new TextDecoder().decode(data));
   const m:Manifest=decode(await read('manifest.json'));
   if(m.version!==1||m.recipe!=='lg'||m.output!=='lg_logits')throw new Error('Unsupported decision graph');
+  const files=m.stages?.reduce((n,s)=>n+s.shards.length+1,0)??m.shards.length+1;
   let i=0;
   const artifact=async(file:string)=>{
     const result=await read(file,m.files[file]);
-    progress?.(++i/(m.shards.length+5),file);
+    progress?.(++i/(files+4),file);
     return result;
   };
   const recipe:Recipe=decode(await artifact('recipe.json'));
   const tokenizer=new Tokenizer(decode(await artifact('tokenizer.json')),decode(await artifact('tokenizer_config.json')));
-  const externalData=[];
-  for(const path of m.shards)externalData.push({path,data:await artifact(path)});
+  const sessions:ort.InferenceSession[]=[];
+  const stages=m.stages??[{graph:'model.onnx',shards:m.shards}];
+  const release=async()=>{await Promise.all(sessions.splice(0).map(s=>s.release()));};
   ort.env.wasm.numThreads=1;
   ort.env.wasm.wasmPaths=wasm.href;
-  const session=await ort.InferenceSession.create(await artifact('model.onnx'),{executionProviders:['webgpu'],externalData});
-  externalData.length=0;
+  try{
+    for(const stage of stages){
+      const externalData=[];
+      for(const path of stage.shards)externalData.push({path,data:await artifact(path)});
+      sessions.push(await ort.InferenceSession.create(await artifact(stage.graph),{executionProviders:['webgpu'],externalData}));
+      signal?.throwIfAborted();
+    }
+  }catch(e){await release();throw e;}
   const rows=new Map(m.candidateIds.map((id,i)=>[id,i]));
   let closed=false;
-  if(signal?.aborted){await session.release();signal.throwIfAborted();}
+  if(signal?.aborted){await release();signal.throwIfAborted();}
   progress?.(1,'ready');
   return {
     async decide(request,abort){
@@ -90,18 +107,20 @@ export async function loadDecision(options:DecisionOptions):Promise<DecisionHand
         abort?.throwIfAborted();
         const feeds=Object.fromEntries(m.inputs.map(x=>[x.name,tensor(x,b.ids)]));
         try{
-          const outputs=await session.run(feeds,[m.output]);
-          const output=outputs[m.output];
-          try{
+          for(const session of sessions){
             abort?.throwIfAborted();
-            if(output.type!=='float32'||output.size!==rows.size)throw new Error('Unexpected decision output shape');
-            const values=output.data as Float32Array;
-            result[b.key]=score(b,b.candidates.map(id=>values[rows.get(id)??-1]));
-          }finally{output.dispose();}
+            const inputs=Object.fromEntries(session.inputNames.map(k=>[k,feeds[k]]));
+            Object.assign(feeds,await session.run(inputs));
+          }
+          abort?.throwIfAborted();
+          const output=feeds[m.output];
+          if(output.type!=='float32'||output.size!==rows.size)throw new Error('Unexpected decision output shape');
+          const values=output.data as Float32Array;
+          result[b.key]=score(b,b.candidates.map(id=>values[rows.get(id)??-1]));
         }finally{for(const value of Object.values(feeds))value.dispose();}
       }
       return result;
     },
-    async dispose(){if(!closed){closed=true;await session.release();}}
+    async dispose(){if(!closed){closed=true;await release();}}
   };
 }
