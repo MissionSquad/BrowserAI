@@ -271,3 +271,25 @@ For measurements, use the model-free decision-demo CI bundle and run the followi
 ```sh
 node scripts/benchmark-decision.mjs decision-demo model requests.jsonl results.jsonl smoke
 ```
+
+### Decision inference optimizations
+
+Start from a package prepared with `dmft browser optimize SOURCE DEST`. Existing packages still load in the default independent mode. Use a new, immutable URL for each optimized package so an old cached manifest cannot hide new graph variants. Enable these options inside the `decision` object passed to `ai.load`.
+
+| Option | Default | Effect |
+|---|---|---|
+| `sharedPrefix` | false | Run the longest shared token prefix once. Keep the attention, convolution and recurrent outputs on the GPU for the remaining branches. Only the current request shares this state. |
+| `expandInt8` | false | Expand supported MLAS 8-bit weights to FP16 once at initialization. Remaining INT4 matrices stay packed. Requires Float16Array. Allow extra working memory. |
+| `profile` | false | Log detailed ONNX operator placement and per-request token counts, state locations and timings. Use in a dedicated worker for diagnostics only. |
+
+Both optimizations can change numerical results. Measure agreement on your own decision schemas and retain independent scoring as a control. The prefix path adds an extra forward pass and is most promising for requests with many questions or long shared contexts. The INT8 path reduces repeated unpacking at the cost of higher memory use. It does not restore the original BF16 precision. Unsupported variants fail explicitly.
+
+Run the model-free decision-demo CI bundle in local Chrome with a fixed request file. Use unique result files. The harness rejects changes in inputs, model or settings during resume.
+
+```sh
+node scripts/benchmark-decision.mjs decision-demo model requests-104.jsonl control.jsonl panel
+PREFIX=1 node scripts/benchmark-decision.mjs decision-demo model requests-104.jsonl prefix.jsonl panel
+EXPAND8=1 node scripts/benchmark-decision.mjs decision-demo model requests-104.jsonl expanded.jsonl panel
+```
+
+For a short trace, set `PROFILE=1` on a separate one-case run. Compare instrumented and uninstrumented runs separately. `NO_CACHE=1` disables model caching. Warm percentiles exclude the first inference. Test only one timed configuration at a time.
