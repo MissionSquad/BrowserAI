@@ -16,7 +16,7 @@ export type ModelBackend = "webllm" | "transformers-js" | "onnx-runtime";
 /** Input/output modality of a model, used for the library modality-flow line + Playground gating. */
 export type Modality = "text" | "image" | "audio";
 /** Capability task keys. Map to the TYPE chips: text→LLM, vision→VLM, stt→STT, tts→TTS. */
-export type ModelTask = "text" | "vision" | "stt" | "tts";
+export type ModelTask = "decision" | "text" | "vision" | "stt" | "tts";
 /**
  * How a non-LLM-text model loads + runs in the browser. Undefined means a plain text LLM that uses
  * the existing WebLLM / Transformers.js text-generation path. Each variant maps to a verified
@@ -69,8 +69,9 @@ export type ModelPreset = {
 };
 
 /** Friendly capability names surfaced across the app (type chips/filters, setup dropdown/filters). */
-export const TASK_LABELS: Record<ModelTask, string> = { text: "Text", vision: "Image", stt: "Transcription", tts: "Speech" };
+export const TASK_LABELS: Record<ModelTask, string> = { decision: "Decision", text: "Text", vision: "Image", stt: "Transcription", tts: "Speech" };
 export const TASK_ICONS: Record<ModelTask, string> = {
+  decision: "mdi-source-branch",
   text: "mdi-text-box-outline",
   vision: "mdi-image-outline",
   stt: "mdi-microphone-outline",
@@ -84,8 +85,8 @@ export function presetTasks(preset: ModelPreset): ModelTask[] {
   return preset.tasks && preset.tasks.length > 0 ? preset.tasks : ["text"];
 }
 
-/** Canonical ordering of the four capability slots (Text / Image / Transcription / Speech). */
-export const SLOT_ORDER: ModelTask[] = ["text", "vision", "stt", "tts"];
+/** Canonical ordering of capability slots. */
+export const SLOT_ORDER: ModelTask[] = ["text", "vision", "stt", "tts", "decision"];
 
 /**
  * The capability SLOTS a model occupies when loaded — one per its {@link presetTasks}. Used to bound
@@ -1326,6 +1327,24 @@ export const MODEL_PRESETS: ModelPreset[] = [
     stability: "stable",
     officialRepo: "https://huggingface.co/mlc-ai/Mistral-7B-Instruct-v0.3-q4f16_1-MLC",
   },
+  {
+    id: "lg-decision-4b",
+    label: "LG Decision 4B — private ONNX package",
+    shortName: "LG Decision 4B",
+    description: "Score typed decisions from a same-origin dmft package. Requires WebGPU and shader-f16.",
+    approximateDownload: "Profile dependent, several GB",
+    vramRequiredMB: 8192,
+    vramSource: "estimated",
+    lowResourceRequired: false,
+    disableThinkingSupported: false,
+    defaultRuntime: extractionPreset({}),
+    source: "transformers-onnx",
+    backend: "onnx-runtime",
+    tasks: ["decision"],
+    stability: "experimental",
+    officialRepo: "https://huggingface.co/dream-only/lg-decision-4B",
+  },
+
 ];
 
 export function getModelPreset(modelId: string): ModelPreset {

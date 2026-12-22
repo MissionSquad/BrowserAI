@@ -1,3 +1,7 @@
+import {deleteDecisionCache,decisionCacheStatus} from './decision/cache.js';
+import type {DecisionRequest,DecisionResult} from './decision/lg.js';
+import type {DecisionHandle,DecisionOptions} from './decision/runtime.js';
+import {loadWorker} from './decision/bridge.js';
 import type { MLCEngineInterface } from "@mlc-ai/web-llm";
 import type { ModelPreset, ModelTask, ModelBackend } from "./models.js";
 import { getModelPreset, MODEL_PRESETS, modelRepoLabel, modelSlots, supportsWasmFallback } from "./models.js";
@@ -64,6 +68,7 @@ import { synthesizeClip } from "./audio/clip.js";
  * capability slots it occupies ({@link modelSlots}).
  */
 export type LoadedModel = {
+  decision?: DecisionHandle;
   modelId: string;
   slots: ModelTask[];
   backend: ModelBackend;
@@ -93,6 +98,7 @@ export type BrowserAIEvents = {
 };
 
 export type LoadOptions = {
+  decision?: DecisionOptions & {worker?:()=>Worker};
   /**
    * WebLLM-only context-window override. Ignored when ≤0 or equal to the model's tested default
    * ({@link DEFAULT_CONTEXT_LENGTH}); otherwise clamped to [512, 32768] and merged into the model
@@ -131,8 +137,8 @@ export type StreamingTtsSession = {
 /**
  * The BrowserAI client: model catalog + capability-slot manager + inference façade.
  *
- * Models load into one of four capability slots — text / vision / stt / tts — with at most one
- * model per slot (up to four resident at once). Loading a model whose slots conflict with loaded
+ * Models load into one of five capability slots — text / vision / stt / tts / decision — with at most one
+ * model per slot (up to five resident at once). Loading a model whose slots conflict with loaded
  * models replaces the conflicting owners. Loads/unloads are single-flight, and runs are serialized
  * per loaded model, so concurrent calls queue instead of driving one engine from two places.
  */
@@ -172,6 +178,24 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
   /** The loaded model occupying `task`, if any (≤1 owner per slot — enforced at load). */
   slotOwner(task: ModelTask): LoadedModel | undefined {
     return this.#loaded.find((model) => model.slots.includes(task));
+  }
+
+  decisionModel(): LoadedModel | undefined {return this.slotOwner('decision');}
+
+  async decide(request:DecisionRequest|string,signal?:AbortSignal):Promise<DecisionResult>{
+    const model=this.decisionModel();
+    if(!model?.decision)throw new BrowserAIError("Load a decision model first");
+    return this.#runExclusive(model,()=>model.decision!.decide(request,signal));
+  }
+
+  async decideBatch(requests:readonly (DecisionRequest|string)[],signal?:AbortSignal):Promise<DecisionResult[]>{
+    const model=this.decisionModel();
+    if(!model?.decision)throw new BrowserAIError("Load a decision model first");
+    return this.#runExclusive(model,async()=>{
+      const results=[];
+      for(const request of requests)results.push(await model.decision!.decide(request,signal));
+      return results;
+    });
   }
 
   textModel(): LoadedModel | undefined {
@@ -289,7 +313,13 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
 
       let model: LoadedModel;
       try {
-        if (preset.mmRuntime) {
+        if (preset.tasks?.includes("decision")) {
+          if(!options.decision)throw new BrowserAIError("Specify decision.baseUrl and decision.wasmBaseUrl");
+          if(!this.#hardware.features.includes("shader-f16"))throw new WebGPUUnavailableError("shader-f16 required");
+          const conf={...options.decision,progress:(fraction:number,file:string)=>{progress({progress:fraction,file});options.decision?.progress?.(fraction,file);}};
+          const decision=conf.worker?await loadWorker(conf.worker(),conf):await (await import('./decision/runtime.js')).loadDecision(conf);
+          model={...newLoadedModel(preset),decision};
+        } else if (preset.mmRuntime) {
           model = await this.#loadMultimodalModel(preset, device, progress);
         } else if (preset.backend === "transformers-js") {
           model = await this.#loadTransformersModel(preset, progress);
@@ -348,6 +378,7 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
         // Best-effort: unload can reject after WebGPU device loss / a crashed worker. The worker
         // still gets terminated below and the tab releases the GPU context regardless.
       }
+      await model.decision?.dispose();
       await disposeTransformersGenerator(model.transformersGenerator);
       await disposeMultimodal(model.multimodal);
     } finally {
@@ -661,6 +692,7 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
   async cacheStatus(modelId: string): Promise<CachedModelStatus> {
     const preset = this.getPreset(modelId);
     if (!preset) throw new UnknownModelError(modelId);
+    if(preset.tasks?.includes('decision'))return decisionCacheStatus();
     return getCachedModelStatus(buildModelCacheTarget(preset));
   }
 
@@ -681,6 +713,11 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
     try {
       const loaded = this.#loaded.find((entry) => entry.modelId === modelId);
       if (loaded) await this.#runExclusive(loaded, () => this.#releaseModel(loaded));
+      if(preset.tasks?.includes("decision")){
+        const matchedBefore=await decisionCacheStatus();
+        const scopes=[await deleteDecisionCache()];
+        return {matchedBefore,targetModelId:modelId,deletedEntries:scopes,scopes};
+      }
       return await deleteOneModelArtifactsFromBrowserStorage(buildModelCacheTarget(preset));
     } finally {
       this.#lifecycleBusy = false;
@@ -698,11 +735,12 @@ export class BrowserAI extends TypedEmitter<BrowserAIEvents> {
       await this.#releaseAll();
       const webllmResult = await deleteWebLLMModelArtifactsFromBrowserStorage();
       const transformersScope = await deleteTransformersModelArtifactsFromBrowserStorage();
+      const decisionScope=await deleteDecisionCache();
       await new Promise((resolve) => setTimeout(resolve, 250)); // let the estimate settle
       const after = await estimateOriginStorage();
       const freedBytes =
         typeof before?.usage === "number" && typeof after?.usage === "number" ? Math.max(0, before.usage - after.usage) : undefined;
-      return { before, after, freedBytes, scopes: [...webllmResult.scopes, transformersScope] };
+      return { before, after, freedBytes, scopes: [...webllmResult.scopes, transformersScope,decisionScope] };
     } finally {
       this.#lifecycleBusy = false;
     }
