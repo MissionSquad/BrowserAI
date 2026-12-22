@@ -76,3 +76,54 @@ it("chunks the LG embedding into cacheable entries", () => {
   expect(parts("https://example.org/weights.bin", 1271398400)).toHaveLength(38);
   expect(() => parts("x", 2 ** 31)).toThrow();
 });
+
+import { commonPrefix, expandInt8 } from "../src/decision/optimization.js";
+describe("branch reuse", () => {
+  it("keeps the final token, including duplicate and length-one branches", () => {
+    expect(
+      commonPrefix([
+        [1, 2, 3],
+        [1, 2, 4],
+        [1, 3],
+      ]),
+    ).toBe(1);
+    expect(
+      commonPrefix([
+        [1, 2],
+        [1, 2],
+      ]),
+    ).toBe(1);
+    expect(commonPrefix([[1], [1, 2]])).toBe(0);
+    expect(commonPrefix([[1, 2]])).toBe(0);
+  });
+  it("rejects a malformed MLAS scale span before memory allocation", () => {
+    expect(() =>
+      expandInt8(
+        {
+          name: "out",
+          packed: { file: "a", offset: 0, bytes: 32 },
+          scales: { file: "a", offset: 32, bytes: 2 },
+        },
+        new Map([["a", new Uint8Array(32)]]),
+      ),
+    ).toThrow("span");
+  });
+});
+
+it("validates optional MLAS expansion on clients with native FP16", () => {
+  if (!("Float16Array" in globalThis)) return;
+  const q = new Uint8Array(34);
+  q.set([0, 127, 128, 129, 255]);
+  q.set([0, 0x38], 32);
+  const out = expandInt8(
+    {
+      name: "a",
+      packed: { file: "f", offset: 0, bytes: 32 },
+      scales: { file: "f", offset: 32, bytes: 2 },
+    },
+    new Map([["f", q]]),
+  );
+  expect([...new Uint16Array(out.data.buffer).slice(0, 5)]).toEqual([
+    0xd400, 0xb800, 0, 0x3800, 0x53f0,
+  ]);
+});
